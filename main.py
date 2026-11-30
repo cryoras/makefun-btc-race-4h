@@ -64,6 +64,15 @@ class Bot:
         return [{"side": side, "client_id": client_id, "symbol": SYMBOL,
                  amount_key: str(amount), "max_slippage_bps": 100}]
 
+    def core_exit_due(self, state, close, marked):
+        return (
+            marked * 10000 >= self.core_cost * 10200
+            or marked * 10000 <= self.core_cost * 9900
+            or close * 10000 <= self.core_peak * 9910
+            or state.seq - self.core_fill_seq >= 360
+            or self.killed
+        )
+
     def on_batch(self, state, batch):
         self.process_fills(state, batch)
         self.peak_equity = max(self.peak_equity, state.equity)
@@ -89,15 +98,13 @@ class Bot:
         if self.core_qty:
             marked = self.core_qty * close // 10_000_000
             self.core_exit_intent = (
-                self.core_exit_intent
-                or marked * 10000 >= self.core_cost * 10200
-                or marked * 10000 <= self.core_cost * 9900
-                or close * 10000 <= self.core_peak * 9910
-                or state.seq - self.core_fill_seq >= 360
-                or self.killed
+                self.core_exit_intent or self.core_exit_due(state, close, marked)
             )
             if self.core_exit_intent:
                 return self.order(state, "coresell", "sell", self.core_qty)
+        # A $100 scalp can mark below $100 while a core leg remains open:
+        # its partial sell is rejected as below_min_notional and retried later.
+        # Rejections do not change cash, quantity, fees or PnL.
         if self.scalp_qty and (state.seq - self.scalp_fill_seq >= 3 or self.killed):
             return self.order(state, "scalpsell", "sell", self.scalp_qty)
         if self.killed:
